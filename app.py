@@ -9,7 +9,7 @@ import config
 from services import db
 from services.pvs6_service import PVS6Service
 from services.emporia_service import EmporiaService
-from services.calculator import Calculator
+from services.calculator import Calculator, project_net_kwh
 from services.collector import DataCollector
 
 logging.basicConfig(level=logging.INFO)
@@ -331,10 +331,23 @@ def api_bill_estimate():
     rows = db.get_hourly_summaries(start=period_start.strftime("%Y-%m-%d %H:%M:%S"))
     grid_rows = [r for r in rows if r.get("net_grid_wh") is not None]
 
-    if grid_rows:
+    # Energy: the meter's own saved running totals where we have them (exact, even across
+    # a gap in the readings), the hourly readings for the rest. See project_net_kwh.
+    fmt = "%Y-%m-%d %H:%M:%S"
+    first, last = db.counters_bounds(period_start.strftime(fmt), now.strftime(fmt))
+    energy = project_net_kwh(
+        [(datetime.strptime(r["hour_start"][:19].replace("T", " "), fmt), r["net_grid_wh"])
+         for r in grid_rows],
+        period_start, period_hours,
+        first and (datetime.strptime(first["timestamp"], fmt), first["net_grid_kwh"]),
+        last and (datetime.strptime(last["timestamp"], fmt), last["net_grid_kwh"]))
+
+    if energy["projected_kwh"] is not None:
         measured_kwh = sum(r["net_grid_wh"] for r in grid_rows) / 1000
-        projected_kwh = measured_kwh / len(grid_rows) * period_hours
-        peak_kw = max(max(r["net_grid_wh"], 0) for r in grid_rows) / 1000
+        projected_kwh = energy["projected_kwh"]
+        # The peak still needs the hour-by-hour readings: an hour that was not read cannot set it
+        peak_kw = (max(max(r["net_grid_wh"], 0) for r in grid_rows) / 1000 if grid_rows
+                   else max((collector.latest or {}).get("net_grid_w") or 0, 0) / 1000)
     else:
         # No hourly data yet this period: fall back to the latest reading
         reading = collector.latest or db.get_latest_reading() or {}
@@ -349,6 +362,10 @@ def api_bill_estimate():
         "hours_measured": len(grid_rows),
         "hours_in_period": round(period_hours, 1),
         "measured_net_kwh": round(measured_kwh, 1),
+        "energy_basis": energy["basis"],
+        "known_net_kwh": round(energy["known_kwh"], 1),
+        "known_hours": round(energy["known_hours"], 1),
+        "meter_net_kwh": None if energy["meter_kwh"] is None else round(energy["meter_kwh"], 1),
         "peak_basis": "max clock-hour average grid import (lower bound of CORE 60-min demand)",
     })
     return jsonify(estimate)

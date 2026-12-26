@@ -3,6 +3,59 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+# A jump in the meter's running total bigger than this average power is a meter swap or
+# a reset, not real use: fall back to the hourly readings.
+MAX_PLAUSIBLE_KW = 60.0
+
+
+def project_net_kwh(hourly, period_start, period_hours, first=None, last=None):
+    """Net grid kWh for the whole billing period, and how it was worked out.
+
+    hourly: [(hour start, net Wh)] for the hours that have a grid reading.
+    first, last: (time, running net kWh total) of the earliest and latest saved meter
+    totals inside the period, or None.
+
+    With two saved totals at least an hour apart, the energy between them is exact (the
+    meter's own count, so a gap in the readings loses nothing). Any part of the period
+    before the first total is filled from the hourly average of that part. The result is
+    then scaled from the time covered to the full period. Without totals, the hourly
+    readings alone are averaged and scaled, as before.
+
+    Returns {"projected_kwh", "known_kwh", "known_hours", "meter_kwh", "basis"};
+    projected_kwh is None when there is nothing to go on.
+    """
+    hourly = [(t, wh) for t, wh in hourly if wh is not None]
+
+    def from_hours():
+        if not hourly:
+            return {"projected_kwh": None, "known_kwh": 0.0, "known_hours": 0.0,
+                    "meter_kwh": None, "basis": "no readings yet"}
+        known = sum(wh for _, wh in hourly) / 1000
+        return {"projected_kwh": known / len(hourly) * period_hours, "known_kwh": known,
+                "known_hours": float(len(hourly)), "meter_kwh": None,
+                "basis": "hourly readings, scaled to the full period"}
+
+    if not first or not last or first[1] is None or last[1] is None:
+        return from_hours()
+    span_h = (last[0] - first[0]).total_seconds() / 3600
+    meter_kwh = last[1] - first[1]
+    if span_h < 1 or abs(meter_kwh) > MAX_PLAUSIBLE_KW * span_h:
+        return from_hours()
+    before_h = max((first[0] - period_start).total_seconds() / 3600, 0.0)
+    early = [wh for t, wh in hourly if (t - period_start).total_seconds() / 3600 + 1 <= before_h]
+    if early:
+        before_kwh = sum(early) / len(early) / 1000 * before_h
+        basis = (f"meter totals since {first[0]:%b %d %H:%M} UTC; hourly average "
+                 f"({len(early)} h read) before that")
+    else:
+        before_kwh = meter_kwh / span_h * before_h   # nothing read then: assume the same rate
+        basis = f"meter totals since {first[0]:%b %d %H:%M} UTC"
+    covered_h = before_h + span_h
+    known = before_kwh + meter_kwh
+    return {"projected_kwh": known / covered_h * period_hours, "known_kwh": known,
+            "known_hours": covered_h, "meter_kwh": meter_kwh, "basis": basis}
+
+
 def _avg(values):
     """Average of the non-None values, or None if there are none."""
     present = [v for v in values if v is not None]

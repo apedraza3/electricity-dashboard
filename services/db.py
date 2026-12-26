@@ -204,6 +204,16 @@ def get_counters(start=None, end=None, limit=2000):
         return [dict(r) for r in conn.execute(query, params).fetchall()]
 
 
+def counters_bounds(start, end):
+    """(first, last) saved meter totals between two UTC times, as dict rows, or (None, None)."""
+    with get_db() as conn:
+        first = conn.execute("SELECT * FROM meter_counters WHERE timestamp >= ? AND timestamp <= ? "
+                             "ORDER BY timestamp LIMIT 1", (start, end)).fetchone()
+        last = conn.execute("SELECT * FROM meter_counters WHERE timestamp >= ? AND timestamp <= ? "
+                            "ORDER BY timestamp DESC LIMIT 1", (start, end)).fetchone()
+    return (dict(first), dict(last)) if first and last else (None, None)
+
+
 def counters_delta(start, end):
     """kWh that passed through the meter between the first saved total at or after
     start and the last one at or before end. Does not depend on the minute-by-minute
