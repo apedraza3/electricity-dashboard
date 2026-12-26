@@ -7,6 +7,8 @@ from services import db
 
 logger = logging.getLogger(__name__)
 
+COUNTERS_EVERY_S = 15 * 60
+
 
 class DataCollector:
     """Background polling thread that reads PVS6 + Emporia and writes to DB."""
@@ -21,6 +23,7 @@ class DataCollector:
         self._latest = None
         self._latest_circuits = []
         self._poll_count = 0
+        self._counters_saved_at = 0.0
 
     @property
     def latest(self):
@@ -103,6 +106,17 @@ class DataCollector:
         pvs6_data = None
         if self.pvs6.is_configured:
             pvs6_data = self.pvs6.get_both()
+
+        # Save the meter's running kWh totals every 15 minutes
+        counters = (pvs6_data or {}).get("counters") or {}
+        if (any(v is not None for v in counters.values())
+                and time.monotonic() - self._counters_saved_at >= COUNTERS_EVERY_S):
+            try:
+                db.insert_counters(counters.get("production_kwh"), counters.get("net_grid_kwh"),
+                                   counters.get("consumption_kwh"))
+                self._counters_saved_at = time.monotonic()
+            except Exception as e:
+                logger.error("Saving meter totals failed: %s", e)
 
         # Fetch Emporia data (None = unavailable)
         emporia_data = self.emporia.get_instant_usage(crypto_circuit_ids=crypto_ids)

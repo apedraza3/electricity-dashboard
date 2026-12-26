@@ -188,6 +188,18 @@ def api_readings():
     return jsonify(rows)
 
 
+@app.route("/api/counters")
+@login_required
+def api_counters():
+    """The PVS6's saved running kWh totals, and the energy between start and end
+    (UTC, "YYYY-MM-DD HH:MM:SS"). The delta stays right across gaps in the readings."""
+    start = request.args.get("start")
+    end = request.args.get("end")
+    rows = db.get_counters(start=start, end=end, limit=int(request.args.get("limit", "2000")))
+    delta = db.counters_delta(start or "", end or "9999")
+    return jsonify({"delta": delta, "rows": rows})
+
+
 @app.route("/api/hourly")
 @login_required
 def api_hourly():

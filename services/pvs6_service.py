@@ -299,6 +299,10 @@ class PVS6Service:
                 "consumption_w": live["consumption_w"],
                 "production_today_wh": 0,
                 "consumption_today_wh": 0,
+                # The meter's own running totals (kWh since install). Saved by the
+                # collector so the energy across a gap in the readings is still known.
+                "counters": {k: live.get(k) for k in ("production_kwh", "net_grid_kwh",
+                                                      "consumption_kwh")},
             }
         # Legacy firmware fallback: C meter is NET_CONSUMPTION_LOADSIDE (net grid);
         # total house = solar + net grid.

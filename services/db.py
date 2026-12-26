@@ -177,6 +177,51 @@ def upsert_daily_summary(date_str, solar_kwh, house_kwh, net_grid_kwh,
         )
 
 
+def insert_counters(production_kwh, net_grid_kwh, consumption_kwh):
+    """Save the PVS6's running kWh totals (kept forever: a few rows an hour)."""
+    with get_db() as conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO meter_counters
+               (timestamp, production_kwh, net_grid_kwh, consumption_kwh)
+               VALUES (?, ?, ?, ?)""",
+            (datetime.utcnow().replace(microsecond=0).isoformat(sep=" "),
+             production_kwh, net_grid_kwh, consumption_kwh),
+        )
+
+
+def get_counters(start=None, end=None, limit=2000):
+    """Saved running totals between two UTC times ("YYYY-MM-DD HH:MM:SS"), oldest first."""
+    query, params = "SELECT * FROM meter_counters WHERE 1=1", []
+    if start:
+        query += " AND timestamp >= ?"
+        params.append(start)
+    if end:
+        query += " AND timestamp <= ?"
+        params.append(end)
+    query += " ORDER BY timestamp LIMIT ?"
+    params.append(limit)
+    with get_db() as conn:
+        return [dict(r) for r in conn.execute(query, params).fetchall()]
+
+
+def counters_delta(start, end):
+    """kWh that passed through the meter between the first saved total at or after
+    start and the last one at or before end. Does not depend on the minute-by-minute
+    readings, so it stays right across a gap in them. None if fewer than two totals."""
+    with get_db() as conn:
+        first = conn.execute("SELECT * FROM meter_counters WHERE timestamp >= ? "
+                             "ORDER BY timestamp LIMIT 1", (start,)).fetchone()
+        last = conn.execute("SELECT * FROM meter_counters WHERE timestamp <= ? "
+                            "ORDER BY timestamp DESC LIMIT 1", (end,)).fetchone()
+    if not first or not last or last["timestamp"] <= first["timestamp"]:
+        return None
+    out = {"from": first["timestamp"], "to": last["timestamp"]}
+    for key in ("production_kwh", "net_grid_kwh", "consumption_kwh"):
+        a, b = first[key], last[key]
+        out[key] = round(b - a, 3) if a is not None and b is not None else None
+    return out
+
+
 def purge_old_readings(days=None):
     """Delete raw readings older than N days."""
     if days is None:
@@ -260,6 +305,16 @@ CREATE TABLE IF NOT EXISTS readings (
     emporia_total_w REAL
 );
 CREATE INDEX IF NOT EXISTS idx_readings_ts ON readings(timestamp);
+
+-- The PVS6's running kWh totals, saved every 15 minutes and never purged. The readings
+-- table holds watts only, so an outage of the reader loses that energy; the difference
+-- between two of these rows does not.
+CREATE TABLE IF NOT EXISTS meter_counters (
+    timestamp TEXT PRIMARY KEY,
+    production_kwh REAL,
+    net_grid_kwh REAL,
+    consumption_kwh REAL
+);
 
 CREATE TABLE IF NOT EXISTS circuit_readings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
