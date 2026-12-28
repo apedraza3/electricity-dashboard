@@ -9,7 +9,7 @@ import config
 from services import db
 from services.pvs6_service import PVS6Service
 from services.emporia_service import EmporiaService
-from services.calculator import Calculator, project_net_kwh
+from services.calculator import Calculator, billing_period, complete_hours_peak_kw, project_net_kwh
 from services.collector import DataCollector
 
 logging.basicConfig(level=logging.INFO)
@@ -298,21 +298,26 @@ def api_costs():
 
 
 def _billing_period_bounds(now_utc):
-    """Approximate CORE's billing cycle as the local calendar month (meters are read
-    around the 1st). Returns (start_utc_naive, hours_in_period)."""
-    from datetime import timedelta, timezone
+    """CORE's billing period holding now: between meter reads when METER_READ_DATES is set,
+    else the local calendar month. Returns (start_utc_naive, hours_in_period)."""
+    from datetime import date, timezone
     try:
         from zoneinfo import ZoneInfo
         tz = ZoneInfo(config.LOCAL_TIMEZONE)
     except Exception:
         logger.warning("Timezone %s unavailable; using UTC month", config.LOCAL_TIMEZONE)
         tz = timezone.utc
+    reads = []
+    for text in config.METER_READ_DATES:
+        try:
+            reads.append(date.fromisoformat(text))
+        except ValueError:
+            logger.warning("METER_READ_DATES: %r is not a YYYY-MM-DD date", text)
     local_now = now_utc.replace(tzinfo=timezone.utc).astimezone(tz)
-    start_local = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    next_local = (start_local + timedelta(days=32)).replace(day=1)
-    hours = (next_local - start_local).total_seconds() / 3600
-    start_utc = start_local.astimezone(timezone.utc).replace(tzinfo=None)
-    return start_utc, hours
+    start_local, end_local = billing_period(local_now, reads)
+    start_utc = start_local.astimezone(timezone.utc)
+    hours = (end_local.astimezone(timezone.utc) - start_utc).total_seconds() / 3600
+    return start_utc.replace(tzinfo=None), hours
 
 
 @app.route("/api/bill-estimate")
@@ -346,8 +351,12 @@ def api_bill_estimate():
         measured_kwh = sum(r["net_grid_wh"] for r in grid_rows) / 1000
         projected_kwh = energy["projected_kwh"]
         # The peak still needs the hour-by-hour readings: an hour that was not read cannot set it
-        peak_kw = (max(max(r["net_grid_wh"], 0) for r in grid_rows) / 1000 if grid_rows
-                   else max((collector.latest or {}).get("net_grid_w") or 0, 0) / 1000)
+        this_hour = now.replace(minute=0, second=0, microsecond=0)
+        peak_kw = complete_hours_peak_kw(
+            [(datetime.strptime(r["hour_start"][:19].replace("T", " "), fmt), r["net_grid_wh"])
+             for r in grid_rows], this_hour)
+        if peak_kw is None:
+            peak_kw = max((collector.latest or {}).get("net_grid_w") or 0, 0) / 1000
     else:
         # No hourly data yet this period: fall back to the latest reading
         reading = collector.latest or db.get_latest_reading() or {}

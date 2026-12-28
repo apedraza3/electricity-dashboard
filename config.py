@@ -35,6 +35,9 @@ TAX_RATE = float(os.getenv("TAX_RATE", "0.067"))                 # Castle Rock c
 
 # Local timezone for billing-period boundaries (CORE reads meters around the 1st)
 LOCAL_TIMEZONE = os.getenv("LOCAL_TIMEZONE", "America/Denver")
+# Meter-read dates from the bills (YYYY-MM-DD, comma-separated). A billing period runs from
+# one read to the next; without them the calendar month is used.
+METER_READ_DATES = [d.strip() for d in os.getenv("METER_READ_DATES", "").split(",") if d.strip()]
 
 # Crypto circuit IDs (comma-separated Emporia channel numbers)
 CRYPTO_CIRCUIT_IDS = [

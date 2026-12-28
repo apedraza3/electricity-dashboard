@@ -8,6 +8,45 @@ logger = logging.getLogger(__name__)
 MAX_PLAUSIBLE_KW = 60.0
 
 
+def billing_period(local_now, read_dates=()):
+    """(start, end) of the billing period holding local_now, as local datetimes.
+
+    read_dates are the utility's meter-read dates; a period runs from one read to the next.
+    Without a read date on or before now the local calendar month is used, and without a
+    later one the period is taken to end a calendar month after it started.
+    """
+    from datetime import datetime, timedelta
+
+    def midnight(d):
+        return datetime(d.year, d.month, d.day, tzinfo=local_now.tzinfo)
+
+    def month_later(dt):
+        return (dt.replace(day=1) + timedelta(days=32)).replace(day=min(dt.day, 28))
+
+    reads = sorted(midnight(d) for d in read_dates)
+    past = [r for r in reads if r <= local_now]
+    if not past:
+        start = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        ahead = [r for r in reads if r > local_now]
+        return start, min(ahead + [(start + timedelta(days=32)).replace(day=1)])
+    start = past[-1]
+    ahead = [r for r in reads if r > local_now]
+    end = ahead[0] if ahead else month_later(start)
+    while end <= local_now:        # the read dates ran out a while ago: keep stepping a month
+        start, end = end, month_later(end)
+    return start, end
+
+
+def complete_hours_peak_kw(rows, this_hour_start):
+    """Highest clock-hour average grid import in kW, over finished hours only.
+
+    rows are (hour_start, watt_hours). The hour in progress is left out: a few minutes of
+    heavy use would show as a peak that melts away once the hour is complete.
+    """
+    done = [max(wh, 0) for start, wh in rows if wh is not None and start < this_hour_start]
+    return max(done) / 1000 if done else None
+
+
 def project_net_kwh(hourly, period_start, period_hours, first=None, last=None):
     """Net grid kWh for the whole billing period, and how it was worked out.
 

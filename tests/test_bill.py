@@ -2,7 +2,10 @@
 import unittest
 from datetime import datetime, timedelta
 
-from services.calculator import project_net_kwh
+from datetime import date
+from zoneinfo import ZoneInfo
+
+from services.calculator import billing_period, complete_hours_peak_kw, project_net_kwh
 
 START = datetime(2026, 12, 1, 7)          # Dec 1 00:00 Denver, in UTC
 HOURS = 744.0
@@ -54,6 +57,44 @@ class ProjectNetKwh(unittest.TestCase):
     def test_net_export_is_allowed(self):
         out = project_net_kwh([], START, HOURS, (START, 100.0), (START + timedelta(hours=10), 80.0))
         self.assertAlmostEqual(out["projected_kwh"], -20.0 / 10 * HOURS)
+
+
+DENVER = ZoneInfo("America/Denver")
+
+
+def local(y, m, d, h=12):
+    return datetime(y, m, d, h, tzinfo=DENVER)
+
+
+class BillingPeriod(unittest.TestCase):
+    READS = [date(2026, 11, 2), date(2026, 12, 1), date(2027, 1, 4)]
+
+    def test_period_runs_between_meter_reads_not_calendar_months(self):
+        start, end = billing_period(local(2027, 1, 2), self.READS)
+        self.assertEqual((start, end), (local(2026, 12, 1, 0), local(2027, 1, 4, 0)))
+
+    def test_new_period_starts_on_the_read_date(self):
+        start, end = billing_period(local(2027, 1, 4, 1), self.READS)
+        self.assertEqual((start, end), (local(2027, 1, 4, 0), local(2027, 2, 4, 0)))
+
+    def test_read_dates_that_ran_out_keep_stepping_a_month(self):
+        start, end = billing_period(local(2027, 3, 20), self.READS)
+        self.assertEqual((start, end), (local(2027, 3, 4, 0), local(2027, 4, 4, 0)))
+
+    def test_without_read_dates_it_is_the_calendar_month(self):
+        start, end = billing_period(local(2026, 12, 27), [])
+        self.assertEqual((start, end), (local(2026, 12, 1, 0), local(2027, 1, 1, 0)))
+
+
+class Peak(unittest.TestCase):
+    def test_hour_in_progress_cannot_set_the_peak(self):
+        now_hour = START + timedelta(hours=3)
+        rows = [(START, 12000.0), (START + timedelta(hours=1), 14608.0),
+                (START + timedelta(hours=2), None), (now_hour, 17000.0)]
+        self.assertAlmostEqual(complete_hours_peak_kw(rows, now_hour), 14.608)
+
+    def test_no_finished_hour_gives_none(self):
+        self.assertIsNone(complete_hours_peak_kw([(START, 17000.0)], START))
 
 
 if __name__ == "__main__":
